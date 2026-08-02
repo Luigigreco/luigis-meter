@@ -41,7 +41,9 @@
 # can therefore diverge from the official /usage popup, which remains ground
 # truth — this tool is a local estimate, not an authoritative source.
 #
-# Cache: $TMPDIR/luigis-meter.cache with 30s TTL.
+# Cache: $TMPDIR/luigis-meter.<cksum-of-caps>.cache with 30s TTL — keyed by
+# the active caps so sessions launched with different env don't overwrite
+# each other's gauge.
 # Dependencies: bash, jq, awk, find, date (GNU or BSD — fallbacks included).
 #
 # Project: https://github.com/Luigigreco/luigis-meter
@@ -55,7 +57,12 @@ MAX_5H_TOKENS="${CLAUDE_MAX_5H_TOKENS:-120000000}"
 MAX_WEEKLY_TOKENS="${CLAUDE_MAX_WEEKLY_TOKENS:-1200000000}"
 FABLE_WEEKLY_TOKENS="${CLAUDE_FABLE_WEEKLY_TOKENS:-289000000}"
 PROJECTS_DIR="${CLAUDE_PROJECTS_DIR:-$HOME/.claude/projects}"
-CACHE_FILE="${TMPDIR:-/tmp}/luigis-meter.cache"
+# Cache keyed by the active caps: sessions launched with different env
+# (e.g. recalibrated ~/.zshrc vs long-running pre-change sessions) would
+# otherwise overwrite a shared cache every TTL and make the gauge flicker
+# between configs (observed 2026-08-02).
+CACHE_KEY=$(printf '%s-%s-%s' "$MAX_5H_TOKENS" "$MAX_WEEKLY_TOKENS" "$FABLE_WEEKLY_TOKENS" | cksum | awk '{print $1}')
+CACHE_FILE="${TMPDIR:-/tmp}/luigis-meter.${CACHE_KEY}.cache"
 CACHE_TTL=30
 
 # --- Cache check ---
@@ -82,7 +89,42 @@ fi
 # time-of-day / weekday logic (weekly reset included) derives from $NOW,
 # never from independent live `date` calls.
 NOW="${CLAUDE_NOW_EPOCH:-$(date +%s)}"
-WEEK_START=$(( NOW - 7 * 86400 ))   # 7d ago
+
+# --- Weekly reset config (computed early: it anchors the weekly window) ---
+# Cross-platform epoch formatting/parsing: BSD `date -r`/`-j -f` (macOS)
+# with GNU `date -d` fallback. Everything derives from $NOW, never from a
+# fresh independent `date` call, so CLAUDE_NOW_EPOCH fully controls results.
+fmt_epoch() {
+    # fmt_epoch <epoch> <date-format>
+    date -r "$1" "$2" 2>/dev/null || date -d "@$1" "$2" 2>/dev/null
+}
+parse_datetime() {
+    # parse_datetime "YYYY-MM-DD HH:MM:SS" -> epoch
+    date -j -f "%Y-%m-%d %H:%M:%S" "$1" +%s 2>/dev/null || date -d "$1" +%s 2>/dev/null
+}
+
+WEEKLY_RESET_DOW="${CLAUDE_WEEKLY_RESET_DOW:-7}"      # 1=Mon .. 7=Sun, default Sun
+WEEKLY_RESET_HHMM="${CLAUDE_WEEKLY_RESET_HHMM:-14:59}"
+
+CURR_DOW=$(fmt_epoch "$NOW" "+%u")                    # 1=Mon .. 7=Sun
+TODAY_STR=$(fmt_epoch "$NOW" "+%Y-%m-%d")
+TARGET_TODAY_EPOCH=$(parse_datetime "${TODAY_STR} ${WEEKLY_RESET_HHMM}:00")
+
+DAYS_TO_TARGET=$(( (WEEKLY_RESET_DOW - CURR_DOW + 7) % 7 ))
+if [ "$DAYS_TO_TARGET" -eq 0 ] && [ -n "$TARGET_TODAY_EPOCH" ] && [ "$NOW" -ge "$TARGET_TODAY_EPOCH" ]; then
+    DAYS_TO_TARGET=7  # today IS the target weekday but the reset time already passed
+fi
+RESET_WEEK_EPOCH=$(( ${TARGET_TODAY_EPOCH:-0} + DAYS_TO_TARGET * 86400 ))
+
+# Weekly window: since the LAST reset (fixed window, mirroring the /usage
+# popup "Resets <Day> HH:MM"), NOT a rolling 7 days. Verified against the
+# real popup 2026-07-31: rolling-7d counted usage from before the reset and
+# skewed the gauge. Falls back to rolling 7d only if date parsing failed.
+if [ -n "$TARGET_TODAY_EPOCH" ]; then
+    WEEK_START=$(( RESET_WEEK_EPOCH - 7 * 86400 ))
+else
+    WEEK_START=$(( NOW - 7 * 86400 ))
+fi
 
 # --- Collect JSONL files modified in the last 7 days ---
 FILES=$(find "$PROJECTS_DIR" -name "*.jsonl" -mtime -7 2>/dev/null)
@@ -118,20 +160,21 @@ else
     if [ -n "$READ_DATA" ]; then
         # Block segmentation, matching Anthropic semantics: a 5h block
         # starts at the FIRST message after the previous block expired,
-        # anchored at that message's EXACT epoch (not floored to the top
-        # of the hour). Flooring re-anchored on every 5h rollover, which
-        # could chain-drift the effective block start by >4h and silently
-        # discard early-block usage into an "expired" block — undercounting
-        # the current block's real usage by as much as ~4.9x. A rolling
-        # lookback (using "5h ago" as the anchor) has the opposite failure:
-        # it pins the countdown at "0h 0m left" under continuous use — that
-        # was the ORIGINAL bug this segmentation was built to fix. Anchoring
-        # on the exact epoch of the first message in the block avoids both.
+        # anchored at that message's epoch FLOORED to the top of the hour.
+        # Verified against the real /usage popup 2026-07-31: first message
+        # at 23:59 -> popup shows "Resets 4am", i.e. block = 23:00-04:00.
+        # The floor applies only when a NEW block opens (expiry is then
+        # checked against the floored anchor), so re-anchoring always jumps
+        # to the current message's hour — no chain-drift. A rolling "5h ago"
+        # lookback (which pinned the countdown at "0h 0m left" under
+        # continuous use — the ORIGINAL bug) is equally avoided.
+        # NB: epoch%3600 floors on UTC hour boundaries, which coincide with
+        # local ones for whole-hour TZ offsets (not for :30/:45 offsets).
         AGG=$(echo "$READ_DATA" | sort -n | awk -v week="$WEEK_START" '
         BEGIN { sw=0; bstart=0; bsum=0; swf=0 }
         $1 >= week {
             if (bstart == 0 || $1 >= bstart + 18000) {
-                bstart = $1;  # anchor = exact epoch, no flooring
+                bstart = $1 - ($1 % 3600);  # anchor = first msg floored to hour
                 bsum = 0;
             }
             sw += $2;
@@ -192,38 +235,8 @@ else
     RESET_5H_STR="5h 0m left"
 fi
 
-# --- Reset weekly: configurable weekday + HH:MM, derived from $NOW ---
-# Anthropic uses a rolling 7-day window under the hood, but the /usage popup
-# displays "Resets <Day> HH:MM" so we mirror that format for familiarity.
-# CLAUDE_WEEKLY_RESET_DOW/HHMM let this be retargeted (e.g. a plan whose
-# quota actually resets on a different day/time than the default).
-#
-# Cross-platform epoch formatting/parsing: BSD `date -r`/`-j -f` (macOS)
-# with GNU `date -d` fallback. Everything below derives from $NOW, never
-# from a fresh independent `date` call, so CLAUDE_NOW_EPOCH fully controls
-# the result.
-fmt_epoch() {
-    # fmt_epoch <epoch> <date-format>
-    date -r "$1" "$2" 2>/dev/null || date -d "@$1" "$2" 2>/dev/null
-}
-parse_datetime() {
-    # parse_datetime "YYYY-MM-DD HH:MM:SS" -> epoch
-    date -j -f "%Y-%m-%d %H:%M:%S" "$1" +%s 2>/dev/null || date -d "$1" +%s 2>/dev/null
-}
-
-WEEKLY_RESET_DOW="${CLAUDE_WEEKLY_RESET_DOW:-7}"      # 1=Mon .. 7=Sun, default Sun
-WEEKLY_RESET_HHMM="${CLAUDE_WEEKLY_RESET_HHMM:-14:59}"
-
-CURR_DOW=$(fmt_epoch "$NOW" "+%u")                    # 1=Mon .. 7=Sun
-TODAY_STR=$(fmt_epoch "$NOW" "+%Y-%m-%d")
-TARGET_TODAY_EPOCH=$(parse_datetime "${TODAY_STR} ${WEEKLY_RESET_HHMM}:00")
-
-DAYS_TO_TARGET=$(( (WEEKLY_RESET_DOW - CURR_DOW + 7) % 7 ))
-if [ "$DAYS_TO_TARGET" -eq 0 ] && [ "$NOW" -ge "$TARGET_TODAY_EPOCH" ]; then
-    DAYS_TO_TARGET=7  # today IS the target weekday but the reset time already passed
-fi
-RESET_WEEK_EPOCH=$(( TARGET_TODAY_EPOCH + DAYS_TO_TARGET * 86400 ))
-
+# --- Weekly reset label (epoch computed at the top of the script, where it
+# also anchors the weekly window) ---
 RESET_WEEK_LABEL=$(LC_ALL=C fmt_epoch "$RESET_WEEK_EPOCH" "+%a")
 if [ -z "$RESET_WEEK_LABEL" ]; then
     RESET_WEEK_LABEL="Sun"

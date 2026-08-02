@@ -61,7 +61,9 @@ TEST_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "$TEST_DIR/.." && pwd)"
 SCRIPT="$ROOT_DIR/luigis-meter.sh"
 FIXTURES_ROOT="$TEST_DIR/fixtures/projects"
-CACHE_FILE="${TMPDIR:-/tmp}/luigis-meter.cache"
+# The script keys its cache by the active caps (luigis-meter.<cksum>.cache),
+# so clear every variant — legacy un-keyed name included.
+CACHE_GLOB_DIR="${TMPDIR:-/tmp}"
 
 PASS=0
 FAIL=0
@@ -148,7 +150,7 @@ run_meter() {
     # run_meter <env assignments...> -- captures stdout, deletes cache first.
     # Invoked as `bash "$SCRIPT"` (not executed directly) so the test harness
     # never needs to touch the script's file permissions.
-    rm -f "$CACHE_FILE"
+    rm -f "$CACHE_GLOB_DIR"/luigis-meter.cache "$CACHE_GLOB_DIR"/luigis-meter.*.cache
     env "$@" bash "$SCRIPT"
 }
 
@@ -250,15 +252,54 @@ MAX_WEEKLY_C=100000
 EXPECTED_PCT_USED=$(awk -v s="$EXPECTED_SUM" -v m="$MAX_WEEKLY_C" 'BEGIN { printf "%d", (s*100/m) }')
 EXPECTED_PCT_LEFT=$(( 100 - EXPECTED_PCT_USED ))
 
+# The weekly window is anchored to the LAST reset (not rolling 7d), so pin
+# the reset weekday 3 days AHEAD of "now": the last reset then fell ~4 days
+# ago and every fixture record (oldest: -2d) is inside the window, keeping
+# the expected sum deterministic on any weekday the suite runs.
+CURR_DOW_TEST=$(date -r "$NOW_EPOCH" +%u 2>/dev/null || date -d "@$NOW_EPOCH" +%u)
+TARGET_DOW_C=$(( (CURR_DOW_TEST - 1 + 3) % 7 + 1 ))
+
 OUT_C=$(run_meter \
     CLAUDE_PROJECTS_DIR="$FIX_C" \
     CLAUDE_NOW_EPOCH="$NOW_EPOCH" \
+    CLAUDE_WEEKLY_RESET_DOW="$TARGET_DOW_C" \
     CLAUDE_MAX_WEEKLY_TOKENS="$MAX_WEEKLY_C")
 
 ACTUAL_PCT=$(printf '%s' "$OUT_C" | strip_ansi | grep -oE 'week left: [0-9]+%' | grep -oE '[0-9]+' | head -1)
 
 assert_equal_approx "${ACTUAL_PCT:-}" "$EXPECTED_PCT_LEFT" 1 \
     "week-left% for controlled fixture matches independently-computed weighted formula"
+
+# ============================================================================
+# GROUP D — 5h block anchored at the FLOORED hour of its first message
+# ============================================================================
+echo ""
+echo "--- Group D: 5h countdown uses hour-floored block anchor ---"
+
+FIX_D="$FIXTURES_ROOT/testD"
+rm -rf "$FIX_D"
+mkdir -p "$FIX_D"
+
+# Single message ~90min ago, deliberately offset +30min past its hour
+# boundary so flooring is NOT a no-op. Anthropic semantics (verified against
+# the /usage popup 2026-07-31): block anchor = first message floored to the
+# hour, block end = anchor + 5h. The un-floored behavior would report 30
+# minutes MORE remaining, so this assertion discriminates old vs new.
+M_RAW=$(( NOW_EPOCH - 5400 ))
+M_EPOCH=$(( M_RAW - (M_RAW % 3600) + 1800 ))
+write_record "$FIX_D/session1.jsonl" "$M_EPOCH" "claude-opus-4-8" 1000 500 0 0
+
+ANCHOR_D=$(( M_EPOCH - (M_EPOCH % 3600) ))
+SECS_LEFT_D=$(( ANCHOR_D + 18000 - NOW_EPOCH ))
+H_EXP_D=$(( SECS_LEFT_D / 3600 ))
+M_EXP_D=$(( (SECS_LEFT_D % 3600) / 60 ))
+
+OUT_D=$(run_meter \
+    CLAUDE_PROJECTS_DIR="$FIX_D" \
+    CLAUDE_NOW_EPOCH="$NOW_EPOCH")
+
+assert_contains "$OUT_D" "${H_EXP_D}h ${M_EXP_D}m left" \
+    "5h countdown derives from hour-floored anchor (would be +30min without flooring)"
 
 # ============================================================================
 # Summary
