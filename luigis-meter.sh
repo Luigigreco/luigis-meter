@@ -149,7 +149,8 @@ else
               + (.message.usage.output_tokens // 0)
               + 1.25 * (.message.usage.cache_creation_input_tokens // 0)
               + 0.10 * (.message.usage.cache_read_input_tokens // 0)) | round),
-            (.message.model // "")
+            (.message.model // ""),
+            (if (.message.id // .requestId) then ((.message.id // "") + "|" + (.requestId // "")) else "" end)
         ] | @tsv
     ' 2>/dev/null)
 
@@ -170,7 +171,18 @@ else
         # continuous use — the ORIGINAL bug) is equally avoided.
         # NB: epoch%3600 floors on UTC hour boundaries, which coincide with
         # local ones for whole-hour TZ offsets (not for :30/:45 offsets).
-        AGG=$(echo "$READ_DATA" | sort -n | awk -v week="$WEEK_START" '
+        # Dedup: one API call spans several transcript lines that repeat its
+        # usage. Per non-empty key keep the earliest timestamp (with that
+        # model) and the highest weight; keyless lines all pass through.
+        AGG=$(echo "$READ_DATA" | awk -F'\t' 'BEGIN { OFS="\t" }
+        $4 == "" { print $1, $2, $3; next }
+        !($4 in ts) { ts[$4] = $1; weight[$4] = $2; model[$4] = $3; next }
+        {
+            if ($1 + 0 < ts[$4] + 0) { ts[$4] = $1; model[$4] = $3; }
+            if ($2 + 0 > weight[$4] + 0) { weight[$4] = $2; }
+        }
+        END { for (k in ts) print ts[k], weight[k], model[k] }
+        ' | sort -n | awk -v week="$WEEK_START" '
         BEGIN { sw=0; bstart=0; bsum=0; swf=0 }
         $1 >= week {
             if (bstart == 0 || $1 >= bstart + 18000) {
@@ -179,7 +191,7 @@ else
             }
             sw += $2;
             bsum += $2;
-            if ($3 == "claude-fable-5") { swf += $2; }
+            if ($3 ~ /^claude-fable-5(-|$)/) { swf += $2; }
         }
         END { printf "%.0f %.0f %d %.0f\n", bsum, sw, bstart, swf }
         ')
