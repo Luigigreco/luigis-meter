@@ -10,18 +10,25 @@ This guide shows how to tune `CLAUDE_MAX_5H_TOKENS` and
 
 ## How counting works
 
-Both limits are expressed in **billing-weighted tokens**, mirroring
+**Recalibrate if you tuned your limits before 2026-12-04.** Two things changed. Earlier
+versions summed every transcript line, counting each API call once per content block. And every model weighed the same; now each call is weighted by its API list
+price, and limits are expressed in micro-dollars. The variable names still say TOKENS.
+The shipped defaults are estimates scaled from the old ones; run the steps below against your
+own `/usage` popup to get exact values.
+Anthropic does not publish how plan quotas weigh each model: list price is an assumption.
+
+Both limits are expressed in **micro-dollars of API-equivalent cost**, mirroring
 Anthropic pricing ratios:
 
 ```
-weighted = input + output + 1.25 × cache_creation + 0.10 × cache_read
+weighted = tokens x list price per model (USD per million tokens), in micro-dollars
 ```
 
 Cache reads are routinely 99% of raw transcript volume; counting them at
 full weight saturates the gauge on heavy days while `/usage` still shows
-headroom. Defaults: `CLAUDE_MAX_5H_TOKENS=120000000` (120M weighted per
-5h block), `CLAUDE_MAX_WEEKLY_TOKENS=1200000000` (1.2B weighted per week),
-tuned on Max 20x data.
+headroom. Defaults: `CLAUDE_MAX_5H_TOKENS=160000000` (160M micro-USD per
+5h block), `CLAUDE_MAX_WEEKLY_TOKENS=1600000000` (1.6B micro-USD per week),
+estimates scaled from earlier Max 20x tuning.
 
 The 5h block follows Anthropic semantics: it starts at the **first message
 after the previous block expired** (floored to the top of the hour) and
@@ -86,7 +93,7 @@ Session is already aligned (14% ≈ 14%). Weekly is over-counting
 (62% > 54%), so we scale up the weekly limit:
 
 ```
-new_week_limit = 1_200_000_000 × (62 / 54) ≈ 1_377_777_777
+new_week_limit = 1_600_000_000 × (62 / 54) ≈ 1_837_037_037
 ```
 
 ## Step 4 — Apply the new limits
@@ -94,8 +101,8 @@ new_week_limit = 1_200_000_000 × (62 / 54) ≈ 1_377_777_777
 Add to `~/.zshrc` (or `~/.bashrc`):
 
 ```bash
-export CLAUDE_MAX_5H_TOKENS=120000000
-export CLAUDE_MAX_WEEKLY_TOKENS=1377777777
+export CLAUDE_MAX_5H_TOKENS=160000000
+export CLAUDE_MAX_WEEKLY_TOKENS=1840000000
 ```
 
 Reload:
@@ -107,7 +114,7 @@ source ~/.zshrc
 Clear the cache:
 
 ```bash
-rm -f "${TMPDIR:-/tmp}/luigis-meter.cache"
+rm -f "${TMPDIR:-/tmp}"/luigis-meter.*.cache
 ```
 
 Re-run `luigis-meter.sh` and compare again.

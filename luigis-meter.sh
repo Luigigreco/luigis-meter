@@ -12,18 +12,18 @@
 # Output example:
 #   "lm ⏱ sess left: 85% (2h 13m left) · week left: 39% (reset Fri 18:07) · estimate"
 #
-# Token accounting is BILLING-WEIGHTED, mirroring Anthropic pricing ratios:
-#   weighted = input + output + 1.25*cache_creation + 0.10*cache_read
+# Token accounting uses each model API list price:
+#   weighted = tokens x list price per model (USD per million tokens), in micro-dollars
 # Counting cache reads at full weight saturates the gauge on heavy days
 # (cache reads are routinely 99% of raw volume) while the real /usage
 # popup still shows headroom.
 #
 # Environment variables (override defaults in ~/.zshrc if the numbers drift
-# from Claude Code's /usage popup). Units are WEIGHTED tokens:
-#   CLAUDE_MAX_5H_TOKENS       default 120000000   (weighted tokens per 5h block, Max 20x)
-#   CLAUDE_MAX_WEEKLY_TOKENS   default 1200000000  (weighted tokens per week,     Max 20x)
-#   CLAUDE_FABLE_WEEKLY_TOKENS default 289000000   (weighted tokens/week for claude-fable-5 only;
-#                                                    calibrated 2026-07-06, ~50% used at 144M observed)
+# from Claude Code's /usage popup). Units are micro-dollars of API-equivalent cost:
+#   CLAUDE_MAX_5H_TOKENS       default 160000000   (micro-USD per 5h block, Max 20x)
+#   CLAUDE_MAX_WEEKLY_TOKENS   default 1600000000  (micro-USD per week,     Max 20x)
+#   CLAUDE_FABLE_WEEKLY_TOKENS default 955000000   (micro-USD/week for the claude-fable-5 family;
+#                                                    estimate scaled from the old default, see docs/CALIBRATION.md)
 #
 # Testability / configuration seams:
 #   CLAUDE_PROJECTS_DIR      override the transcripts root (default ~/.claude/projects)
@@ -31,7 +31,7 @@
 #   CLAUDE_WEEKLY_RESET_DOW  weekly reset weekday, 1=Mon..7=Sun (default 7 = Sunday)
 #   CLAUDE_WEEKLY_RESET_HHMM weekly reset time HH:MM local (default "14:59")
 #
-# Defaults tuned from real Max 20x user data. See docs/CALIBRATION.md
+# Default limits are estimates scaled from earlier Max 20x tuning. See docs/CALIBRATION.md
 # for how to retune to your own plan and workload.
 #
 # KNOWN LIMITATION: the session (5h) estimate is reconstructed purely from
@@ -53,9 +53,9 @@
 set -u
 
 # --- Config ---
-MAX_5H_TOKENS="${CLAUDE_MAX_5H_TOKENS:-120000000}"
-MAX_WEEKLY_TOKENS="${CLAUDE_MAX_WEEKLY_TOKENS:-1200000000}"
-FABLE_WEEKLY_TOKENS="${CLAUDE_FABLE_WEEKLY_TOKENS:-289000000}"
+MAX_5H_TOKENS="${CLAUDE_MAX_5H_TOKENS:-160000000}"
+MAX_WEEKLY_TOKENS="${CLAUDE_MAX_WEEKLY_TOKENS:-1600000000}"
+FABLE_WEEKLY_TOKENS="${CLAUDE_FABLE_WEEKLY_TOKENS:-955000000}"
 PROJECTS_DIR="${CLAUDE_PROJECTS_DIR:-$HOME/.claude/projects}"
 # Cache keyed by the active caps: sessions launched with different env
 # (e.g. recalibrated ~/.zshrc vs long-running pre-change sessions) would
@@ -135,21 +135,65 @@ if [ -z "$FILES" ]; then
     BLOCK_START_TS=0
     SUM_FABLE_WEEK=0
 else
-    # jq streaming: emit "<epoch>\t<weighted_tokens>\t<model>" for every
-    # assistant record with a usage field. Weighted like real billing so
-    # cache reads (often 99% of raw volume) do not saturate the gauge:
-    #   input + output + 1.25*cache_creation + 0.10*cache_read
+    # jq streaming: emit "<epoch>\t<weight>\t<model>\t<key>" for every
+    # assistant record with a usage field. The weight is the list price of
+    # the call in micro-dollars (tokens x USD per million tokens):
+    #   input*P_in + output*P_out + (cache_5m + rest)*1.25*P_in
+    #     + cache_1h*2*P_in + cache_read*P_read
+    #   rest = max(0, cache_creation_input_tokens - cache_5m - cache_1h)
     # The model column feeds the separate Fable gauge (FIX B) without a
-    # second file scan.
+    # second file scan. The key (message.id|requestId, empty when both are
+    # missing) feeds the dedup step below.
     READ_DATA=$(echo "$FILES" | tr '\n' '\0' | xargs -0 cat 2>/dev/null | jq -rc '
+        # Model id -> [P_in, P_out, P_read], USD per million tokens.
+        # First match wins, so longer prefixes come first. Unknown or empty
+        # ids take the last row.
+        def price:
+            if startswith("claude-fable-5-2") then [8, 40, 0.20]
+            elif startswith("claude-mythos-5-2") then [8, 40, 0.20]
+            elif startswith("claude-fable-5-1") then [10, 50, 0.25]
+            elif startswith("claude-mythos-5-1") then [10, 50, 0.25]
+            elif startswith("claude-fable-5") then [10, 50, 1.00]
+            elif startswith("claude-mythos-5") then [10, 50, 1.00]
+            elif startswith("claude-opus-5-5") then [4, 20, 0.20]
+            elif startswith("claude-opus-5") then [5, 25, 0.50]
+            elif startswith("claude-opus-4-8") then [5, 25, 0.50]
+            elif startswith("claude-opus-4-7") then [5, 25, 0.50]
+            elif startswith("claude-opus-4-6") then [5, 25, 0.50]
+            elif startswith("claude-sonnet-5-5") then [2, 10, 0.10]
+            elif startswith("claude-sonnet-5") then [2, 10, 0.20]
+            elif startswith("claude-sonnet-4-6") then [3, 15, 0.30]
+            elif startswith("claude-haiku-5-5") then [0.10, 0.50, 0.01]
+            elif startswith("claude-haiku-4-5") then [1, 5, 0.10]
+            elif . == "<synthetic>" then [0, 0, 0]
+            else [5, 25, 0.50]
+            end;
+        def cost:
+            (.model // "") as $model
+            | .usage
+            | (.input_tokens // 0) as $input
+            | (.output_tokens // 0) as $output
+            | (.cache_creation_input_tokens // 0) as $written
+            | (.cache_read_input_tokens // 0) as $read
+            | (.cache_creation.ephemeral_5m_input_tokens // 0) as $write_5m
+            | (.cache_creation.ephemeral_1h_input_tokens // 0) as $write_1h
+            | ([0, $written - $write_5m - $write_1h] | max) as $rest
+            # Haiku 5.5 has a higher tier for the whole call on long prompts.
+            | (if ($model | startswith("claude-haiku-5-5")) and ($input + $written + $read) > 100000
+               then [0.50, 2.50, 0.05]
+               else ($model | price)
+               end) as [$p_in, $p_out, $p_read]
+            | $input * $p_in
+              + $output * $p_out
+              + ($write_5m + $rest) * 1.25 * $p_in
+              + $write_1h * 2 * $p_in
+              + $read * $p_read;
         select(.type == "assistant") | select(.message.usage | type == "object") |
         [
             (.timestamp // "" | if . == "" then 0 else (. | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601) end),
-            (((.message.usage.input_tokens // 0)
-              + (.message.usage.output_tokens // 0)
-              + 1.25 * (.message.usage.cache_creation_input_tokens // 0)
-              + 0.10 * (.message.usage.cache_read_input_tokens // 0)) | round),
-            (.message.model // "")
+            (.message | cost | round),
+            (.message.model // ""),
+            (if (.message.id // .requestId) then ((.message.id // "") + "|" + (.requestId // "")) else "" end)
         ] | @tsv
     ' 2>/dev/null)
 
@@ -170,7 +214,18 @@ else
         # continuous use — the ORIGINAL bug) is equally avoided.
         # NB: epoch%3600 floors on UTC hour boundaries, which coincide with
         # local ones for whole-hour TZ offsets (not for :30/:45 offsets).
-        AGG=$(echo "$READ_DATA" | sort -n | awk -v week="$WEEK_START" '
+        # Dedup: one API call spans several transcript lines that repeat its
+        # usage. Per non-empty key keep the earliest timestamp (with that
+        # model) and the highest weight; keyless lines all pass through.
+        AGG=$(echo "$READ_DATA" | awk -F'\t' 'BEGIN { OFS="\t" }
+        $4 == "" { print $1, $2, $3; next }
+        !($4 in ts) { ts[$4] = $1; weight[$4] = $2; model[$4] = $3; next }
+        {
+            if ($1 + 0 < ts[$4] + 0) { ts[$4] = $1; model[$4] = $3; }
+            if ($2 + 0 > weight[$4] + 0) { weight[$4] = $2; }
+        }
+        END { for (k in ts) print ts[k], weight[k], model[k] }
+        ' | sort -n | awk -v week="$WEEK_START" '
         BEGIN { sw=0; bstart=0; bsum=0; swf=0 }
         $1 >= week {
             if (bstart == 0 || $1 >= bstart + 18000) {
@@ -179,7 +234,7 @@ else
             }
             sw += $2;
             bsum += $2;
-            if ($3 == "claude-fable-5") { swf += $2; }
+            if ($3 ~ /^claude-fable-5(-|$)/) { swf += $2; }
         }
         END { printf "%.0f %.0f %d %.0f\n", bsum, sw, bstart, swf }
         ')
@@ -205,8 +260,8 @@ if [ "$PCT_5H" -lt 0 ]; then PCT_5H=0; fi
 PCT_WEEK=$(( 100 - PCT_WEEK_USED ))
 if [ "$PCT_WEEK" -lt 0 ]; then PCT_WEEK=0; fi
 
-# Fable-5 gauge: separate weekly cap, same billing-weighted formula,
-# restricted to records where .message.model == "claude-fable-5".
+# Fable-5 gauge: separate weekly cap, same list-price weight,
+# restricted to records where .message.model is in the claude-fable-5 family.
 PCT_FABLE_USED=$(awk -v s="$SUM_FABLE_WEEK" -v m="$FABLE_WEEKLY_TOKENS" 'BEGIN { printf "%d", (m > 0 ? s*100/m : 100) }')
 PCT_FABLE=$(( 100 - PCT_FABLE_USED ))
 if [ "$PCT_FABLE" -lt 0 ]; then PCT_FABLE=0; fi

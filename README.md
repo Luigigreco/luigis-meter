@@ -70,7 +70,7 @@ for a minimal starting point.
 ## Output format
 
 ```
-luigis-meter ⏱ sess left: 85% (2h 13m left) · week left: 39% (reset Fri 14:00) · estimate
+luigis-meter ⏱ sess left: 85% (2h 13m left) · week left: 39% (reset Sun 14:59) · fable: 72% · estimate
 ```
 
 | Part                | Meaning                                       |
@@ -80,21 +80,25 @@ luigis-meter ⏱ sess left: 85% (2h 13m left) · week left: 39% (reset Fri 14:00
 | `sess left: N%`     | percent of the 5-hour session block remaining |
 | `(Nh Nm left)`      | time until the current 5-hour block resets    |
 | `week left: N%`     | percent of the weekly quota remaining         |
-| `(reset Fri HH:MM)` | next weekly reset                             |
+| `(reset Day HH:MM)` | next weekly reset                             |
+| `fable: N%`         | percent of the weekly Fable 5 cap remaining   |
 | `estimate`          | reminder that these are local estimates       |
 
 Colors follow "remaining" semantics: green >50%, yellow 20-50%, red <20%.
 
 ## Defaults (Max 20x)
 
-Limits are expressed in **billing-weighted tokens**
-(`input + output + 1.25×cache_creation + 0.10×cache_read`), so cache reads
+Limits are expressed in **micro-dollars of API-equivalent cost**
+(`tokens x list price per model (USD per million tokens)`), so cache reads
 — routinely 99% of raw transcript volume — don't saturate the gauge.
-Defaults calibrated from real Max 20x usage:
+Default limits are estimates scaled from earlier Max 20x calibrations:
 
 ```bash
-CLAUDE_MAX_5H_TOKENS=120000000      # 120M weighted tokens per 5h block
-CLAUDE_MAX_WEEKLY_TOKENS=1200000000 # 1.2B weighted tokens per week
+CLAUDE_MAX_5H_TOKENS=160000000      # 160M micro-USD per 5h block
+CLAUDE_MAX_WEEKLY_TOKENS=1600000000 # 1.6B micro-USD per week
+CLAUDE_FABLE_WEEKLY_TOKENS=955000000 # 955M micro-USD per week, claude-fable-5 family
+CLAUDE_WEEKLY_RESET_DOW=7           # weekly reset day, 1=Mon .. 7=Sun
+CLAUDE_WEEKLY_RESET_HHMM=14:59      # weekly reset time, local
 ```
 
 If the numbers drift for you, see [CALIBRATION.md](docs/CALIBRATION.md)
@@ -119,21 +123,21 @@ expect the defaults to drift significantly — please retune via
 [CALIBRATION.md](docs/CALIBRATION.md) and consider opening a calibration
 issue so the community can converge on per-tier defaults.
 
-**Q: Is the weekly reset really on Fridays?**
+**Q: When does the weekly count reset?**
 
-A: Anthropic uses a rolling 7-day window under the hood, but the `/usage`
-popup displays "Resets Fri HH:MM" as a human-friendly approximation.
-luigis-meter mirrors that format for familiarity. The number of tokens
-used in the last 7 days is what actually matters, not the exact day.
+A: At the last weekly boundary before now, the same way the `/usage` popup
+shows "Resets <Day> HH:MM". The default is Sunday 14:59 local time. Your
+account may differ: set `CLAUDE_WEEKLY_RESET_DOW` (1=Mon .. 7=Sun) and
+`CLAUDE_WEEKLY_RESET_HHMM` to the values in your popup.
 
 **Q: How are cache tokens counted?**
 
 A: At their real billing weight, not at face value:
-`input + output + 1.25×cache_creation + 0.10×cache_read`. Claude Code
+`tokens x list price per model (USD per million tokens)`. Claude Code
 uses prompt caching aggressively, so cache reads are routinely 99% of
 raw transcript volume — counting them at full weight would saturate the
 gauge to 0% on heavy days, while ignoring them entirely would miss real
-consumption. The 1.25/0.10 ratios mirror Anthropic's pricing.
+consumption. Each token type is priced at the model's API list price.
 
 **Q: Can this push me over the limit faster by running frequently?**
 
@@ -149,8 +153,8 @@ are the mechanism for catching drift quickly.
 ## How it works
 
 luigis-meter scans `~/.claude/projects/**/*.jsonl` (Claude Code's local
-transcript files), sums `input_tokens + output_tokens` from the last 5
-hours and 7 days, and divides by the quota limits.
+transcript files), sums the list-price cost of each call for the current 5h
+block and week, and divides by the quota limits.
 
 This is **not** a connection to Anthropic's servers. It's a local estimate
 based on data Claude Code already writes to disk. Quality depends on
@@ -160,21 +164,28 @@ calibration.
 
 - `.message.usage.input_tokens`
 - `.message.usage.output_tokens`
+- `.message.usage.cache_creation_input_tokens`
+- `.message.usage.cache_read_input_tokens`
+
+One API call is counted once. Claude Code writes one transcript line per content block
+(thinking, text, each tool call) and repeats the call's full `usage` on every line; the meter
+keeps one line per `message.id` + `requestId`.
+Each call is weighted by its list price: tokens times the per-model price in USD per million
+tokens, so the totals and the limits are in micro-dollars of API-equivalent cost.
 
 ### What is NOT counted
 
-- `cache_read_input_tokens` (heavily discounted in real billing)
-- `cache_creation_input_tokens` (one-off, distorts short windows)
 - Tool call overhead and server tool tokens (not exposed in transcripts)
 
 ## Limitations
 
 - **Not authoritative**: Anthropic's `/usage` popup uses server-side data.
   This tool uses local transcripts. They can diverge.
-- **Weekly reset is approximated**: Anthropic uses a rolling 7-day window.
+- **Weekly reset is configured, not read**: the meter counts from the last
+  `CLAUDE_WEEKLY_RESET_DOW` / `HHMM` boundary. Set both to match your `/usage` popup.
 - **Limits drift over time**: If Anthropic changes Max plan quotas, the
   hardcoded defaults will go stale. Recalibrate periodically.
-- **Single-tier counting**: Sonnet and Opus tokens are summed together.
+- **Single-tier counting**: Sonnet and Opus costs are summed together.
 
 ## Show it off
 
