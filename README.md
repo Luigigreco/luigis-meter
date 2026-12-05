@@ -70,7 +70,7 @@ for a minimal starting point.
 ## Output format
 
 ```
-luigis-meter ⏱ sess left: 85% (2h 13m left) · week left: 39% (reset Fri 14:00) · estimate
+luigis-meter ⏱ sess left: 85% (2h 13m left) · week left: 39% (reset Sun 14:59) · fable: 72% · estimate
 ```
 
 | Part                | Meaning                                       |
@@ -80,7 +80,8 @@ luigis-meter ⏱ sess left: 85% (2h 13m left) · week left: 39% (reset Fri 14:00
 | `sess left: N%`     | percent of the 5-hour session block remaining |
 | `(Nh Nm left)`      | time until the current 5-hour block resets    |
 | `week left: N%`     | percent of the weekly quota remaining         |
-| `(reset Fri HH:MM)` | next weekly reset                             |
+| `(reset Day HH:MM)` | next weekly reset                             |
+| `fable: N%`         | percent of the weekly Fable 5 cap remaining   |
 | `estimate`          | reminder that these are local estimates       |
 
 Colors follow "remaining" semantics: green >50%, yellow 20-50%, red <20%.
@@ -95,6 +96,9 @@ Default limits are estimates scaled from earlier Max 20x calibrations:
 ```bash
 CLAUDE_MAX_5H_TOKENS=160000000      # 160M micro-USD per 5h block
 CLAUDE_MAX_WEEKLY_TOKENS=1600000000 # 1.6B micro-USD per week
+CLAUDE_FABLE_WEEKLY_TOKENS=955000000 # 955M micro-USD per week, claude-fable-5 family
+CLAUDE_WEEKLY_RESET_DOW=7           # weekly reset day, 1=Mon .. 7=Sun
+CLAUDE_WEEKLY_RESET_HHMM=14:59      # weekly reset time, local
 ```
 
 If the numbers drift for you, see [CALIBRATION.md](docs/CALIBRATION.md)
@@ -119,12 +123,12 @@ expect the defaults to drift significantly — please retune via
 [CALIBRATION.md](docs/CALIBRATION.md) and consider opening a calibration
 issue so the community can converge on per-tier defaults.
 
-**Q: Is the weekly reset really on Fridays?**
+**Q: When does the weekly count reset?**
 
-A: Anthropic uses a rolling 7-day window under the hood, but the `/usage`
-popup displays "Resets Fri HH:MM" as a human-friendly approximation.
-luigis-meter mirrors that format for familiarity. The number of tokens
-used in the last 7 days is what actually matters, not the exact day.
+A: At the last weekly boundary before now, the same way the `/usage` popup
+shows "Resets <Day> HH:MM". The default is Sunday 14:59 local time. Your
+account may differ: set `CLAUDE_WEEKLY_RESET_DOW` (1=Mon .. 7=Sun) and
+`CLAUDE_WEEKLY_RESET_HHMM` to the values in your popup.
 
 **Q: How are cache tokens counted?**
 
@@ -177,7 +181,8 @@ tokens, so the totals and the limits are in micro-dollars of API-equivalent cost
 
 - **Not authoritative**: Anthropic's `/usage` popup uses server-side data.
   This tool uses local transcripts. They can diverge.
-- **Weekly reset is approximated**: Anthropic uses a rolling 7-day window.
+- **Weekly reset is configured, not read**: the meter counts from the last
+  `CLAUDE_WEEKLY_RESET_DOW` / `HHMM` boundary. Set both to match your `/usage` popup.
 - **Limits drift over time**: If Anthropic changes Max plan quotas, the
   hardcoded defaults will go stale. Recalibrate periodically.
 - **Single-tier counting**: Sonnet and Opus costs are summed together.
