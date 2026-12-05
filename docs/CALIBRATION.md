@@ -29,7 +29,7 @@ Cache reads are routinely 99% of raw transcript volume; counting them at
 full weight saturates the gauge on heavy days while `/usage` still shows
 headroom. Defaults: `CLAUDE_MAX_5H_TOKENS=160000000` (160M micro-USD per
 5h block), `CLAUDE_MAX_WEEKLY_TOKENS=1600000000` (1.6B micro-USD per week),
-tuned on Max 20x data.
+estimates scaled from earlier Max 20x tuning.
 
 The 5h block follows Anthropic semantics: it starts at the **first message
 after the previous block expired** (floored to the top of the hour) and
@@ -115,7 +115,7 @@ source ~/.zshrc
 Clear the cache:
 
 ```bash
-rm -f "${TMPDIR:-/tmp}/luigis-meter.cache"
+rm -f "${TMPDIR:-/tmp}"/luigis-meter.*.cache
 ```
 
 Re-run `luigis-meter.sh` and compare again.

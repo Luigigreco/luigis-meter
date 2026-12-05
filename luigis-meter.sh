@@ -31,7 +31,7 @@
 #   CLAUDE_WEEKLY_RESET_DOW  weekly reset weekday, 1=Mon..7=Sun (default 7 = Sunday)
 #   CLAUDE_WEEKLY_RESET_HHMM weekly reset time HH:MM local (default "14:59")
 #
-# Defaults tuned from real Max 20x user data. See docs/CALIBRATION.md
+# Default limits are estimates scaled from earlier Max 20x tuning. See docs/CALIBRATION.md
 # for how to retune to your own plan and workload.
 #
 # KNOWN LIMITATION: the session (5h) estimate is reconstructed purely from

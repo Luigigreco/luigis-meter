@@ -90,7 +90,7 @@ Colors follow "remaining" semantics: green >50%, yellow 20-50%, red <20%.
 Limits are expressed in **micro-dollars of API-equivalent cost**
 (`tokens x list price per model (USD per million tokens)`), so cache reads
 — routinely 99% of raw transcript volume — don't saturate the gauge.
-Defaults calibrated from real Max 20x usage:
+Default limits are estimates scaled from earlier Max 20x calibrations:
 
 ```bash
 CLAUDE_MAX_5H_TOKENS=160000000      # 160M micro-USD per 5h block
