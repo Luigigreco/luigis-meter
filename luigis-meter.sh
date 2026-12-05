@@ -12,18 +12,18 @@
 # Output example:
 #   "lm ⏱ sess left: 85% (2h 13m left) · week left: 39% (reset Fri 18:07) · estimate"
 #
-# Token accounting is BILLING-WEIGHTED, mirroring Anthropic pricing ratios:
-#   weighted = input + output + 1.25*cache_creation + 0.10*cache_read
+# Token accounting uses each model API list price:
+#   weighted = tokens x list price per model (USD per million tokens), in micro-dollars
 # Counting cache reads at full weight saturates the gauge on heavy days
 # (cache reads are routinely 99% of raw volume) while the real /usage
 # popup still shows headroom.
 #
 # Environment variables (override defaults in ~/.zshrc if the numbers drift
-# from Claude Code's /usage popup). Units are WEIGHTED tokens:
-#   CLAUDE_MAX_5H_TOKENS       default 120000000   (weighted tokens per 5h block, Max 20x)
-#   CLAUDE_MAX_WEEKLY_TOKENS   default 1200000000  (weighted tokens per week,     Max 20x)
-#   CLAUDE_FABLE_WEEKLY_TOKENS default 289000000   (weighted tokens/week for claude-fable-5 only;
-#                                                    calibrated 2026-07-06, ~50% used at 144M observed)
+# from Claude Code's /usage popup). Units are micro-dollars of API-equivalent cost:
+#   CLAUDE_MAX_5H_TOKENS       default 160000000   (micro-USD per 5h block, Max 20x)
+#   CLAUDE_MAX_WEEKLY_TOKENS   default 1600000000  (micro-USD per week,     Max 20x)
+#   CLAUDE_FABLE_WEEKLY_TOKENS default 955000000   (micro-USD/week for the claude-fable-5 family;
+#                                                    estimate scaled from the old default, see docs/CALIBRATION.md)
 #
 # Testability / configuration seams:
 #   CLAUDE_PROJECTS_DIR      override the transcripts root (default ~/.claude/projects)
@@ -53,9 +53,9 @@
 set -u
 
 # --- Config ---
-MAX_5H_TOKENS="${CLAUDE_MAX_5H_TOKENS:-120000000}"
-MAX_WEEKLY_TOKENS="${CLAUDE_MAX_WEEKLY_TOKENS:-1200000000}"
-FABLE_WEEKLY_TOKENS="${CLAUDE_FABLE_WEEKLY_TOKENS:-289000000}"
+MAX_5H_TOKENS="${CLAUDE_MAX_5H_TOKENS:-160000000}"
+MAX_WEEKLY_TOKENS="${CLAUDE_MAX_WEEKLY_TOKENS:-1600000000}"
+FABLE_WEEKLY_TOKENS="${CLAUDE_FABLE_WEEKLY_TOKENS:-955000000}"
 PROJECTS_DIR="${CLAUDE_PROJECTS_DIR:-$HOME/.claude/projects}"
 # Cache keyed by the active caps: sessions launched with different env
 # (e.g. recalibrated ~/.zshrc vs long-running pre-change sessions) would
@@ -260,8 +260,8 @@ if [ "$PCT_5H" -lt 0 ]; then PCT_5H=0; fi
 PCT_WEEK=$(( 100 - PCT_WEEK_USED ))
 if [ "$PCT_WEEK" -lt 0 ]; then PCT_WEEK=0; fi
 
-# Fable-5 gauge: separate weekly cap, same billing-weighted formula,
-# restricted to records where .message.model == "claude-fable-5".
+# Fable-5 gauge: separate weekly cap, same list-price weight,
+# restricted to records where .message.model is in the claude-fable-5 family.
 PCT_FABLE_USED=$(awk -v s="$SUM_FABLE_WEEK" -v m="$FABLE_WEEKLY_TOKENS" 'BEGIN { printf "%d", (m > 0 ? s*100/m : 100) }')
 PCT_FABLE=$(( 100 - PCT_FABLE_USED ))
 if [ "$PCT_FABLE" -lt 0 ]; then PCT_FABLE=0; fi
