@@ -1,10 +1,6 @@
 #!/bin/bash
 #
-# luigis-meter.test.sh — TDD RED-phase harness for luigis-meter.sh
-#
-# This suite is written AGAINST FUTURE BEHAVIOR that does not exist in the
-# script yet. It is expected (and correct) that it FAILS right now. It goes
-# green only after the implementer adds the seams below to luigis-meter.sh.
+# luigis-meter.test.sh — regression suite for luigis-meter.sh
 #
 # ============================================================================
 # REQUIRED TESTABILITY SEAMS (implementer TODO — Phase 2)
@@ -43,10 +39,6 @@
 #    `.message.model == "claude-fable-5"` and print a second gauge (e.g.
 #    "fable left: NN%") alongside the existing line(s).
 #
-# None of the above exist yet. Every RED failure below is a direct
-# consequence of one of these four gaps. Do not "fix" this test file to
-# work around their absence — add the seams to luigis-meter.sh instead.
-# ============================================================================
 #
 # Fixtures: test/fixtures/projects/{testA,testB,testC}/*.jsonl are generated
 # fresh on every run (timestamps relative to actual "now", file mtime = now)
@@ -171,7 +163,7 @@ NOW_EPOCH=$(date +%s)
 CURRENT_HHMM=$(date +%H:%M)
 
 echo "=============================================================="
-echo "luigis-meter TDD harness — RED phase (seams not yet implemented)"
+echo "luigis-meter regression suite"
 echo "=============================================================="
 
 # ============================================================================
@@ -234,18 +226,18 @@ mkdir -p "$FIX_C"
 
 # Three records, all inside the 7-day window. Numbers chosen so the expected
 # weighted sum is a clean value the test can recompute independently using
-# the SAME formula documented in luigis-meter.sh:
-#   weighted = input + output + 1.25*cache_creation + 0.10*cache_read
-# R1: 1000 + 2000 + 1.25*800  + 0.10*5000  = 3000 + 1000 + 500  = 4500
-# R2: 500  + 500  + 1.25*0    + 0.10*10000 = 1000 + 0    + 1000 = 2000
-# R3: 2000 + 3000 + 1.25*400  + 0.10*2000  = 5000 + 500  + 200  = 5700
-# TOTAL WEIGHTED = 4500 + 2000 + 5700 = 12200
+# the opus-4-8 list price (USD per million tokens: input 5, output 25, cache
+# write 1.25*5, cache read 0.50), so the weight is in micro-dollars:
+# R1: 1000*5 + 2000*25 + 800*6.25 + 5000*0.50  = 62500
+# R2: 500*5  + 500*25  + 0        + 10000*0.50 = 20000
+# R3: 2000*5 + 3000*25 + 400*6.25 + 2000*0.50  = 88500
+# TOTAL WEIGHTED = 62500 + 20000 + 88500 = 171000
 write_record "$FIX_C/session1.jsonl" "$(( NOW_EPOCH - 2 * 86400 ))" "claude-opus-4-8" 1000 2000 800 5000
 write_record "$FIX_C/session1.jsonl" "$(( NOW_EPOCH - 1 * 86400 ))" "claude-opus-4-8" 500  500  0   10000
 write_record "$FIX_C/session1.jsonl" "$(( NOW_EPOCH - 3 * 3600 ))"  "claude-opus-4-8" 2000 3000 400 2000
 
-EXPECTED_SUM=12200
-MAX_WEEKLY_C=100000
+EXPECTED_SUM=171000
+MAX_WEEKLY_C=1000000
 
 # Independent computation of the expected "week left %" using the exact
 # formula from the docstring (mirrors the script's own truncating printf).
@@ -324,10 +316,11 @@ write_record_id() {
 # each tool_use) and repeats the whole call's `usage` on every line. Observed
 # 2026-12-04 on real transcripts: 2440 lines for 994 API calls in one week,
 # i.e. a 2.60x overcount when lines are summed as-is.
-#   call 1: 3 lines, same id       -> counts ONCE  = 1000 + 1000 = 2000
-#   call 2: 1 line, different id   -> counts once  = 2000
-#   2 lines WITHOUT any id         -> no key, each counts = 2 * 2000 = 4000
-# EXPECTED = 8000 (summing every line would give 14000).
+# Each line weighs 1000*5 + 1000*25 = 30000 micro-dollars (opus-4-8).
+#   call 1: 3 lines, same id       -> counts ONCE  = 30000
+#   call 2: 1 line, different id   -> counts once  = 30000
+#   2 lines WITHOUT any id         -> no key, each counts = 2 * 30000 = 60000
+# EXPECTED = 120000 (summing every line would give 180000).
 T_E=$(( NOW_EPOCH - 3600 ))
 write_record_id "$FIX_E/session1.jsonl" "$T_E"          "claude-opus-4-8" "msg_AAA" "req_111" 1000 1000 0 0
 write_record_id "$FIX_E/session1.jsonl" "$(( T_E + 1 ))" "claude-opus-4-8" "msg_AAA" "req_111" 1000 1000 0 0
@@ -336,8 +329,8 @@ write_record_id "$FIX_E/session1.jsonl" "$(( T_E + 60 ))" "claude-opus-4-8" "msg
 write_record    "$FIX_E/session1.jsonl" "$(( T_E + 120 ))" "claude-opus-4-8" 1000 1000 0 0
 write_record    "$FIX_E/session1.jsonl" "$(( T_E + 180 ))" "claude-opus-4-8" 1000 1000 0 0
 
-MAX_WEEKLY_E=100000
-EXPECTED_LEFT_E=$(( 100 - 8000 * 100 / MAX_WEEKLY_E ))
+MAX_WEEKLY_E=1000000
+EXPECTED_LEFT_E=$(( 100 - 120000 * 100 / MAX_WEEKLY_E ))
 
 OUT_E=$(run_meter \
     CLAUDE_PROJECTS_DIR="$FIX_E" \
@@ -350,9 +343,9 @@ ACTUAL_WEEK_E=$(printf '%s' "$OUT_E" | strip_ansi | grep -oE 'week left: [0-9]+%
 ACTUAL_SESS_E=$(printf '%s' "$OUT_E" | strip_ansi | grep -oE 'sess left: [0-9]+%' | grep -oE '[0-9]+' | head -1)
 
 assert_equal_approx "${ACTUAL_WEEK_E:-}" "$EXPECTED_LEFT_E" 0 \
-    "week-left% counts each API call once (86 = every line summed)"
+    "week-left% counts each API call once (82 = every line summed)"
 assert_equal_approx "${ACTUAL_SESS_E:-}" "$EXPECTED_LEFT_E" 0 \
-    "sess-left% counts each API call once (86 = every line summed)"
+    "sess-left% counts each API call once (82 = every line summed)"
 
 # ============================================================================
 # GROUP F — Fable gauge follows the model family, not one exact id
@@ -366,9 +359,9 @@ mkdir -p "$FIX_F"
 
 # Real transcripts carry "claude-fable-5-2"; an exact match on
 # "claude-fable-5" left the gauge pinned at 100% (observed 2026-12-04).
-#   fable-5-2: 2000 + 1000 = 3000   fable-5: 1000 + 1000 = 2000
+#   fable-5-2: 2000*8  + 1000*40 = 56000   fable-5: 1000*10 + 1000*50 = 60000
 #   opus and the look-alike id "claude-fable-50" must NOT count.
-# EXPECTED fable used = 5000 of 10000 -> 50% left.
+# EXPECTED fable used = 116000 of 232000 micro-dollars -> 50% left.
 write_record "$FIX_F/session1.jsonl" "$(( NOW_EPOCH - 600 ))" "claude-fable-5-2" 2000 1000 0 0
 write_record "$FIX_F/session1.jsonl" "$(( NOW_EPOCH - 500 ))" "claude-fable-5"   1000 1000 0 0
 write_record "$FIX_F/session1.jsonl" "$(( NOW_EPOCH - 400 ))" "claude-opus-5-5"  4000 4000 0 0
@@ -378,12 +371,85 @@ OUT_F=$(run_meter \
     CLAUDE_PROJECTS_DIR="$FIX_F" \
     CLAUDE_NOW_EPOCH="$NOW_EPOCH" \
     CLAUDE_WEEKLY_RESET_DOW="$TARGET_DOW_C" \
-    CLAUDE_FABLE_WEEKLY_TOKENS=10000)
+    CLAUDE_FABLE_WEEKLY_TOKENS=232000)
 
 ACTUAL_FABLE_F=$(printf '%s' "$OUT_F" | strip_ansi | grep -oE 'fable: [0-9]+%' | grep -oE '[0-9]+' | head -1)
 
 assert_equal_approx "${ACTUAL_FABLE_F:-}" 50 0 \
     "fable-left% sums claude-fable-5 and claude-fable-5-2, nothing else"
+
+# ============================================================================
+# GROUP G — each call is weighted by its model's list price, in micro-dollars
+# ============================================================================
+echo ""
+echo "--- Group G: per-model list price weighting ---"
+
+FIX_G="$FIXTURES_ROOT/testG"
+rm -rf "$FIX_G"
+mkdir -p "$FIX_G"
+N_G=0
+
+write_record_split() {
+    # write_record_split <file> <epoch> <model> <input> <output> <cc_total> <cc_5m> <cc_1h> <cache_read>
+    local file="$1" epoch="$2" model="$3" in="$4" out="$5" cc="$6" c5="$7" c1="$8" cr="$9"
+    local ts
+    ts=$(iso_from_epoch "$epoch")
+    printf '{"type":"assistant","timestamp":"%s","message":{"model":"%s","usage":{"input_tokens":%s,"output_tokens":%s,"cache_creation_input_tokens":%s,"cache_creation":{"ephemeral_5m_input_tokens":%s,"ephemeral_1h_input_tokens":%s},"cache_read_input_tokens":%s}}}\n' \
+        "$ts" "$model" "$in" "$out" "$cc" "$c5" "$c1" "$cr" >> "$file"
+}
+
+assert_week_left() {
+    # assert_week_left <dir> <weekly cap> <expected left%> <description>
+    local dir="$1" cap="$2" expected="$3" desc="$4" out actual
+    out=$(run_meter \
+        CLAUDE_PROJECTS_DIR="$dir" \
+        CLAUDE_NOW_EPOCH="$NOW_EPOCH" \
+        CLAUDE_WEEKLY_RESET_DOW="$TARGET_DOW_C" \
+        CLAUDE_MAX_WEEKLY_TOKENS="$cap")
+    actual=$(printf '%s' "$out" | strip_ansi | grep -oE 'week left: [0-9]+%' | grep -oE '[0-9]+' | head -1)
+    assert_equal_approx "${actual:-}" "$expected" 0 "$desc"
+}
+
+price_case() {
+    # price_case <weekly cap> <expected left%> <model> <input> <output> <cc> <cache_read> <description>
+    N_G=$(( N_G + 1 ))
+    local dir="$FIX_G/case$N_G"
+    mkdir -p "$dir"
+    write_record "$dir/session1.jsonl" "$(( NOW_EPOCH - 600 ))" "$3" "$4" "$5" "$6" "$7"
+    assert_week_left "$dir" "$1" "$2" "$8"
+}
+
+# weight = input*P_in + output*P_out + 1.25*P_in*cache_creation + P_read*cache_read
+# (no cache_creation object in these records: the whole write is priced as 5m).
+# Cap = 2 * expected weight, so a correct weight reads "50% left".
+# Standard record: 10000 in, 2000 out, 4000 cache write, 50000 cache read
+#   -> weight = 15000*P_in + 2000*P_out + 50000*P_read
+price_case 420000 50 "claude-fable-5-2"  10000 2000 4000 50000 "fable-5-2 at 8/40/0.20 (weight 210000)"
+price_case 525000 50 "claude-fable-5-1"  10000 2000 4000 50000 "fable-5-1 at 10/50/0.25 (weight 262500)"
+price_case 600000 50 "claude-fable-5"    10000 2000 4000 50000 "fable-5 at 10/50/1.00 (weight 300000)"
+price_case 220000 50 "claude-opus-5-5"   10000 2000 4000 50000 "opus-5-5 at 4/20/0.20 (weight 110000)"
+price_case 300000 50 "claude-opus-4-6"   10000 2000 4000 50000 "opus-4-6 at 5/25/0.50 (weight 150000)"
+price_case 110000 50 "claude-sonnet-5-5" 10000 2000 4000 50000 "sonnet-5-5 at 2/10/0.10 (weight 55000)"
+price_case 120000 50 "claude-sonnet-5"   10000 2000 4000 50000 "sonnet-5 at 2/10/0.20 (weight 60000)"
+price_case 180000 50 "claude-sonnet-4-6" 10000 2000 4000 50000 "sonnet-4-6 at 3/15/0.30 (weight 90000)"
+price_case 6000   50 "claude-haiku-5-5"  10000 2000 4000 50000 "haiku-5-5, prompt 64000, at 0.10/0.50/0.01 (weight 3000)"
+# prompt 114000 -> high tier: 15000*0.50 + 2000*2.50 + 100000*0.05 = 17500
+price_case 35000  50 "claude-haiku-5-5"  10000 2000 4000 100000 "haiku-5-5, prompt 114000, at 0.50/2.50/0.05 (weight 17500)"
+price_case 60000  50 "claude-haiku-4-5"  10000 2000 4000 50000 "haiku-4-5 at 1/5/0.10 (weight 30000)"
+price_case 1000000 100 "<synthetic>"     10000 2000 4000 50000 "<synthetic> weighs nothing"
+price_case 300000 50 "claude-opus-4-5"   10000 2000 4000 50000 "unlisted opus-4-5 falls back to 5/25/0.50 (weight 150000)"
+price_case 300000 50 "claude-foo-1"      10000 2000 4000 50000 "unknown id falls back to 5/25/0.50 (weight 150000)"
+price_case 300000 50 ""                  10000 2000 4000 50000 "empty model id falls back to 5/25/0.50 (weight 150000)"
+# Haiku threshold is strict. prompt 100001: 1*0.50 + 2000*2.50 + 100000*0.05 = 10000.5
+price_case 20000  50 "claude-haiku-5-5"  1 2000 0 100000 "haiku-5-5, prompt 100001, uses the high tier"
+# prompt exactly 100000 stays low: 2000*0.50 + 100000*0.01 = 2000
+price_case 4000   50 "claude-haiku-5-5"  0 2000 0 100000 "haiku-5-5, prompt 100000, uses the low tier"
+
+# Split cache write on opus-5-5: 7000 written = 3000 (5m) + 3000 (1h) + 1000 unsplit
+#   10000*4 + 2000*20 + (3000+1000)*5 + 3000*8 + 50000*0.20 = 134000
+mkdir -p "$FIX_G/split"
+write_record_split "$FIX_G/split/session1.jsonl" "$(( NOW_EPOCH - 600 ))" "claude-opus-5-5" 10000 2000 7000 3000 3000 50000
+assert_week_left "$FIX_G/split" 268000 50 "5m and 1h cache writes priced at 1.25x and 2x input (weight 134000)"
 
 # ============================================================================
 # Summary
