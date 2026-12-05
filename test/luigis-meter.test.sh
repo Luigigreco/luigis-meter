@@ -302,6 +302,90 @@ assert_contains "$OUT_D" "${H_EXP_D}h ${M_EXP_D}m left" \
     "5h countdown derives from hour-floored anchor (would be +30min without flooring)"
 
 # ============================================================================
+# GROUP E — one API call = one count, however many transcript lines it spans
+# ============================================================================
+echo ""
+echo "--- Group E: dedup by message.id + requestId ---"
+
+FIX_E="$FIXTURES_ROOT/testE"
+rm -rf "$FIX_E"
+mkdir -p "$FIX_E"
+
+write_record_id() {
+    # write_record_id <file> <epoch> <model> <msg_id> <request_id> <input> <output> <cc> <cr>
+    local file="$1" epoch="$2" model="$3" mid="$4" rid="$5" in="$6" out="$7" cc="$8" cr="$9"
+    local ts
+    ts=$(iso_from_epoch "$epoch")
+    printf '{"type":"assistant","timestamp":"%s","requestId":"%s","message":{"id":"%s","model":"%s","usage":{"input_tokens":%s,"output_tokens":%s,"cache_creation_input_tokens":%s,"cache_read_input_tokens":%s}}}\n' \
+        "$ts" "$rid" "$mid" "$model" "$in" "$out" "$cc" "$cr" >> "$file"
+}
+
+# Claude Code writes ONE transcript line PER CONTENT BLOCK (thinking, text,
+# each tool_use) and repeats the whole call's `usage` on every line. Observed
+# 2026-12-04 on real transcripts: 2440 lines for 994 API calls in one week,
+# i.e. a 2.60x overcount when lines are summed as-is.
+#   call 1: 3 lines, same id       -> counts ONCE  = 1000 + 1000 = 2000
+#   call 2: 1 line, different id   -> counts once  = 2000
+#   2 lines WITHOUT any id         -> no key, each counts = 2 * 2000 = 4000
+# EXPECTED = 8000 (summing every line would give 14000).
+T_E=$(( NOW_EPOCH - 3600 ))
+write_record_id "$FIX_E/session1.jsonl" "$T_E"          "claude-opus-4-8" "msg_AAA" "req_111" 1000 1000 0 0
+write_record_id "$FIX_E/session1.jsonl" "$(( T_E + 1 ))" "claude-opus-4-8" "msg_AAA" "req_111" 1000 1000 0 0
+write_record_id "$FIX_E/session1.jsonl" "$(( T_E + 2 ))" "claude-opus-4-8" "msg_AAA" "req_111" 1000 1000 0 0
+write_record_id "$FIX_E/session1.jsonl" "$(( T_E + 60 ))" "claude-opus-4-8" "msg_BBB" "req_222" 1000 1000 0 0
+write_record    "$FIX_E/session1.jsonl" "$(( T_E + 120 ))" "claude-opus-4-8" 1000 1000 0 0
+write_record    "$FIX_E/session1.jsonl" "$(( T_E + 180 ))" "claude-opus-4-8" 1000 1000 0 0
+
+MAX_WEEKLY_E=100000
+EXPECTED_LEFT_E=$(( 100 - 8000 * 100 / MAX_WEEKLY_E ))
+
+OUT_E=$(run_meter \
+    CLAUDE_PROJECTS_DIR="$FIX_E" \
+    CLAUDE_NOW_EPOCH="$NOW_EPOCH" \
+    CLAUDE_WEEKLY_RESET_DOW="$TARGET_DOW_C" \
+    CLAUDE_MAX_WEEKLY_TOKENS="$MAX_WEEKLY_E" \
+    CLAUDE_MAX_5H_TOKENS="$MAX_WEEKLY_E")
+
+ACTUAL_WEEK_E=$(printf '%s' "$OUT_E" | strip_ansi | grep -oE 'week left: [0-9]+%' | grep -oE '[0-9]+' | head -1)
+ACTUAL_SESS_E=$(printf '%s' "$OUT_E" | strip_ansi | grep -oE 'sess left: [0-9]+%' | grep -oE '[0-9]+' | head -1)
+
+assert_equal_approx "${ACTUAL_WEEK_E:-}" "$EXPECTED_LEFT_E" 0 \
+    "week-left% counts each API call once (86 = every line summed)"
+assert_equal_approx "${ACTUAL_SESS_E:-}" "$EXPECTED_LEFT_E" 0 \
+    "sess-left% counts each API call once (86 = every line summed)"
+
+# ============================================================================
+# GROUP F — Fable gauge follows the model family, not one exact id
+# ============================================================================
+echo ""
+echo "--- Group F: Fable gauge matches claude-fable-5* ids ---"
+
+FIX_F="$FIXTURES_ROOT/testF"
+rm -rf "$FIX_F"
+mkdir -p "$FIX_F"
+
+# Real transcripts carry "claude-fable-5-2"; an exact match on
+# "claude-fable-5" left the gauge pinned at 100% (observed 2026-12-04).
+#   fable-5-2: 2000 + 1000 = 3000   fable-5: 1000 + 1000 = 2000
+#   opus and the look-alike id "claude-fable-50" must NOT count.
+# EXPECTED fable used = 5000 of 10000 -> 50% left.
+write_record "$FIX_F/session1.jsonl" "$(( NOW_EPOCH - 600 ))" "claude-fable-5-2" 2000 1000 0 0
+write_record "$FIX_F/session1.jsonl" "$(( NOW_EPOCH - 500 ))" "claude-fable-5"   1000 1000 0 0
+write_record "$FIX_F/session1.jsonl" "$(( NOW_EPOCH - 400 ))" "claude-opus-5-5"  4000 4000 0 0
+write_record "$FIX_F/session1.jsonl" "$(( NOW_EPOCH - 300 ))" "claude-fable-50"  4000 4000 0 0
+
+OUT_F=$(run_meter \
+    CLAUDE_PROJECTS_DIR="$FIX_F" \
+    CLAUDE_NOW_EPOCH="$NOW_EPOCH" \
+    CLAUDE_WEEKLY_RESET_DOW="$TARGET_DOW_C" \
+    CLAUDE_FABLE_WEEKLY_TOKENS=10000)
+
+ACTUAL_FABLE_F=$(printf '%s' "$OUT_F" | strip_ansi | grep -oE 'fable: [0-9]+%' | grep -oE '[0-9]+' | head -1)
+
+assert_equal_approx "${ACTUAL_FABLE_F:-}" 50 0 \
+    "fable-left% sums claude-fable-5 and claude-fable-5-2, nothing else"
+
+# ============================================================================
 # Summary
 # ============================================================================
 echo ""
