@@ -135,20 +135,63 @@ if [ -z "$FILES" ]; then
     BLOCK_START_TS=0
     SUM_FABLE_WEEK=0
 else
-    # jq streaming: emit "<epoch>\t<weighted_tokens>\t<model>" for every
-    # assistant record with a usage field. Weighted like real billing so
-    # cache reads (often 99% of raw volume) do not saturate the gauge:
-    #   input + output + 1.25*cache_creation + 0.10*cache_read
+    # jq streaming: emit "<epoch>\t<weight>\t<model>\t<key>" for every
+    # assistant record with a usage field. The weight is the list price of
+    # the call in micro-dollars (tokens x USD per million tokens):
+    #   input*P_in + output*P_out + (cache_5m + rest)*1.25*P_in
+    #     + cache_1h*2*P_in + cache_read*P_read
+    #   rest = max(0, cache_creation_input_tokens - cache_5m - cache_1h)
     # The model column feeds the separate Fable gauge (FIX B) without a
-    # second file scan.
+    # second file scan. The key (message.id|requestId, empty when both are
+    # missing) feeds the dedup step below.
     READ_DATA=$(echo "$FILES" | tr '\n' '\0' | xargs -0 cat 2>/dev/null | jq -rc '
+        # Model id -> [P_in, P_out, P_read], USD per million tokens.
+        # First match wins, so longer prefixes come first. Unknown or empty
+        # ids take the last row.
+        def price:
+            if startswith("claude-fable-5-2") then [8, 40, 0.20]
+            elif startswith("claude-mythos-5-2") then [8, 40, 0.20]
+            elif startswith("claude-fable-5-1") then [10, 50, 0.25]
+            elif startswith("claude-mythos-5-1") then [10, 50, 0.25]
+            elif startswith("claude-fable-5") then [10, 50, 1.00]
+            elif startswith("claude-mythos-5") then [10, 50, 1.00]
+            elif startswith("claude-opus-5-5") then [4, 20, 0.20]
+            elif startswith("claude-opus-5") then [5, 25, 0.50]
+            elif startswith("claude-opus-4-8") then [5, 25, 0.50]
+            elif startswith("claude-opus-4-7") then [5, 25, 0.50]
+            elif startswith("claude-opus-4-6") then [5, 25, 0.50]
+            elif startswith("claude-sonnet-5-5") then [2, 10, 0.10]
+            elif startswith("claude-sonnet-5") then [2, 10, 0.20]
+            elif startswith("claude-sonnet-4-6") then [3, 15, 0.30]
+            elif startswith("claude-haiku-5-5") then [0.10, 0.50, 0.01]
+            elif startswith("claude-haiku-4-5") then [1, 5, 0.10]
+            elif . == "<synthetic>" then [0, 0, 0]
+            else [5, 25, 0.50]
+            end;
+        def cost:
+            (.model // "") as $model
+            | .usage
+            | (.input_tokens // 0) as $input
+            | (.output_tokens // 0) as $output
+            | (.cache_creation_input_tokens // 0) as $written
+            | (.cache_read_input_tokens // 0) as $read
+            | (.cache_creation.ephemeral_5m_input_tokens // 0) as $write_5m
+            | (.cache_creation.ephemeral_1h_input_tokens // 0) as $write_1h
+            | ([0, $written - $write_5m - $write_1h] | max) as $rest
+            # Haiku 5.5 has a higher tier for the whole call on long prompts.
+            | (if ($model | startswith("claude-haiku-5-5")) and ($input + $written + $read) > 100000
+               then [0.50, 2.50, 0.05]
+               else ($model | price)
+               end) as [$p_in, $p_out, $p_read]
+            | $input * $p_in
+              + $output * $p_out
+              + ($write_5m + $rest) * 1.25 * $p_in
+              + $write_1h * 2 * $p_in
+              + $read * $p_read;
         select(.type == "assistant") | select(.message.usage | type == "object") |
         [
             (.timestamp // "" | if . == "" then 0 else (. | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601) end),
-            (((.message.usage.input_tokens // 0)
-              + (.message.usage.output_tokens // 0)
-              + 1.25 * (.message.usage.cache_creation_input_tokens // 0)
-              + 0.10 * (.message.usage.cache_read_input_tokens // 0)) | round),
+            (.message | cost | round),
             (.message.model // ""),
             (if (.message.id // .requestId) then ((.message.id // "") + "|" + (.requestId // "")) else "" end)
         ] | @tsv
