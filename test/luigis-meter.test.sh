@@ -495,6 +495,42 @@ OUT_HC=$(limits_json 70 "$R5" 70 "$R7" | env CLAUDE_PROJECTS_DIR="$FIX_H" CLAUDE
 assert_contains "$OUT_HC" "week left: 30%" "cache is keyed by the official values"
 
 # ============================================================================
+# GROUP I — Fable percentage from an external reading file
+# ============================================================================
+echo ""
+echo "--- Group I: CLAUDE_FABLE_USAGE_FILE ---"
+
+READING="$CACHE_GLOB_DIR/lm-test-fable-reading"
+meter_i() {
+    limits_json 21 "$R5" 36 "$R7" | run_meter CLAUDE_PROJECTS_DIR="$FIX_H" \
+        CLAUDE_NOW_EPOCH="$NOW_EPOCH" CLAUDE_FABLE_USAGE_FILE="$READING" | strip_ansi
+}
+READ_AT=$(( NOW_EPOCH - 300 ))
+READ_HHMM=$(date -r "$READ_AT" "+%H:%M" 2>/dev/null || date -d "@$READ_AT" "+%H:%M")
+
+echo "$READ_AT 43" > "$READING"
+OUT_I=$(meter_i)
+assert_contains "$OUT_I" "fable: 57% (${READ_HHMM})" "fresh reading shows percent left and its time"
+assert_not_matches "$OUT_I" "estimate" "nothing is an estimate when all three are read"
+
+# No cache wipe: a new reading must show up at once.
+echo "$READ_AT 80" > "$READING"
+OUT_IC=$(limits_json 21 "$R5" 36 "$R7" | env CLAUDE_PROJECTS_DIR="$FIX_H" CLAUDE_NOW_EPOCH="$NOW_EPOCH" \
+    CLAUDE_FABLE_USAGE_FILE="$READING" bash "$SCRIPT" | strip_ansi)
+assert_contains "$OUT_IC" "fable: 20%" "cache is keyed by the reading"
+
+echo "$(( NOW_EPOCH - 3600 )) 43" > "$READING"
+assert_contains "$(meter_i)" "fable: n/d" "a reading older than 30 minutes is not shown"
+echo "garbage" > "$READING"
+assert_contains "$(meter_i)" "fable: n/d" "an unreadable file gives n/d"
+rm -f "$READING"
+assert_contains "$(meter_i)" "fable: n/d" "a missing file gives n/d, never the estimate"
+
+OUT_IE=$(printf '' | run_meter CLAUDE_PROJECTS_DIR="$FIX_H" CLAUDE_NOW_EPOCH="$NOW_EPOCH" \
+    CLAUDE_FABLE_USAGE_FILE="$READING" | strip_ansi)
+assert_contains "$OUT_IE" "· estimate" "session and week estimates stay labelled"
+
+# ============================================================================
 # Summary
 # ============================================================================
 echo ""

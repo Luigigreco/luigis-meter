@@ -100,6 +100,11 @@ A missing, invalid or expired window falls back to the local estimate, marked `Â
 The field is present for claude.ai subscribers after the first response of a session.
 An idle session shows the values from its last response.
 
+If you have your own source for the Fable percentage, set `CLAUDE_FABLE_USAGE_FILE` to a file
+holding one line, `<epoch> <used%>`. The meter shows the percent left with the time of the
+reading. A missing reading, or one older than 30 minutes, shows `fable: n/d`. The meter does
+not produce that file.
+
 Colors follow "remaining" semantics: green >50%, yellow 20-50%, red <20%.
 
 ## Defaults (Max 20x)

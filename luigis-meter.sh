@@ -87,7 +87,24 @@ if [ -n "$STDIN_JSON" ]; then
     OFFICIAL_WEEK=$(read_window seven_day)
 fi
 
-CACHE_KEY=$(printf '%s-%s-%s-%s-%s' "$MAX_5H_TOKENS" "$MAX_WEEKLY_TOKENS" "$FABLE_WEEKLY_TOKENS" "$OFFICIAL_5H" "$OFFICIAL_WEEK" | cksum | awk '{print $1}')
+# Optional external Fable reading: one line "<epoch> <used%>", written by
+# whatever you use to read it. When the variable is set the local Fable
+# estimate is never shown: a missing or old reading prints n/d.
+FABLE_USAGE_FILE="${CLAUDE_FABLE_USAGE_FILE:-}"
+FABLE_READ_AT=""
+FABLE_READ_USED=""
+if [ -n "$FABLE_USAGE_FILE" ] && [ -r "$FABLE_USAGE_FILE" ]; then
+    read -r FABLE_READ_AT FABLE_READ_USED < "$FABLE_USAGE_FILE" || true
+    case "${FABLE_READ_AT}:${FABLE_READ_USED}" in
+        *[!0-9:]*|:*|*:) FABLE_READ_AT=""; FABLE_READ_USED="" ;;
+    esac
+    if [ -n "$FABLE_READ_AT" ] && [ $(( NOW - FABLE_READ_AT )) -gt 1800 ]; then
+        FABLE_READ_AT=""
+        FABLE_READ_USED=""
+    fi
+fi
+
+CACHE_KEY=$(printf '%s-%s-%s-%s-%s-%s-%s-%s' "$FABLE_USAGE_FILE" "$FABLE_READ_AT" "$FABLE_READ_USED" "$MAX_5H_TOKENS" "$MAX_WEEKLY_TOKENS" "$FABLE_WEEKLY_TOKENS" "$OFFICIAL_5H" "$OFFICIAL_WEEK" | cksum | awk '{print $1}')
 CACHE_FILE="${TMPDIR:-/tmp}/luigis-meter.${CACHE_KEY}.cache"
 CACHE_TTL=30
 
@@ -376,14 +393,26 @@ BRAND="${REPO_LINK_START}${BOLD}${UNDERLINE}${MAGENTA}luigis-meter${RESET}${LINK
 # Credit is clickable → opens the X profile (personal brand hook)
 CREDIT="· ${GREEN}follow for updates: x.com/luigigreco${RESET}"
 
-# With both windows official, only the Fable gauge is still an estimate.
-if [ -n "$OFFICIAL_5H" ] && [ -n "$OFFICIAL_WEEK" ]; then
-    ESTIMATE_LABEL=" (estimate)"
-else
-    ESTIMATE_LABEL=" · estimate"
+FABLE_STR="${CFAB}${PCT_FABLE}%${RESET}"
+if [ -n "$FABLE_USAGE_FILE" ]; then
+    if [ -n "$FABLE_READ_USED" ]; then
+        PCT_FABLE=$(pct_left "$((10#$FABLE_READ_USED))")
+        FABLE_STR="$(color_for_pct "$PCT_FABLE")${PCT_FABLE}%${RESET} ($(fmt_epoch "$FABLE_READ_AT" "+%H:%M"))"
+    else
+        FABLE_STR="n/d"
+    fi
 fi
 
-OUTPUT="${BRAND} ${CYAN}⏱${RESET} sess left: ${C5H}${PCT_5H}%${RESET} (${RESET_5H_STR}) · week left: ${CWK}${PCT_WEEK}%${RESET} (reset ${RESET_WEEK_STR}) · fable: ${CFAB}${PCT_FABLE}%${RESET}${ESTIMATE_LABEL} ${CREDIT}"
+# Label only what is still an estimate.
+if [ -z "$OFFICIAL_5H" ] || [ -z "$OFFICIAL_WEEK" ]; then
+    ESTIMATE_LABEL=" · estimate"
+elif [ -z "$FABLE_USAGE_FILE" ]; then
+    ESTIMATE_LABEL=" (estimate)"
+else
+    ESTIMATE_LABEL=""
+fi
+
+OUTPUT="${BRAND} ${CYAN}⏱${RESET} sess left: ${C5H}${PCT_5H}%${RESET} (${RESET_5H_STR}) · week left: ${CWK}${PCT_WEEK}%${RESET} (reset ${RESET_WEEK_STR}) · fable: ${FABLE_STR}${ESTIMATE_LABEL} ${CREDIT}"
 
 # Tagline: second row under the metrics, italic dim.
 # Passive marketing on every refresh without cluttering the data line.
