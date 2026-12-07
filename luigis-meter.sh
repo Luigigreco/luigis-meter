@@ -110,7 +110,8 @@ CACHE_TTL=30
 
 # --- Cache check ---
 if [ -f "$CACHE_FILE" ]; then
-    CACHE_MTIME=$(stat -f %m "$CACHE_FILE" 2>/dev/null || stat -c %Y "$CACHE_FILE" 2>/dev/null || echo 0)
+    # GNU first: GNU `stat -f` means "file system" and prints text before failing.
+    CACHE_MTIME=$(stat -c %Y "$CACHE_FILE" 2>/dev/null || stat -f %m "$CACHE_FILE" 2>/dev/null || echo 0)
     AGE=$(( $(date +%s) - CACHE_MTIME ))
     if [ "$AGE" -lt "$CACHE_TTL" ]; then
         cat "$CACHE_FILE"
