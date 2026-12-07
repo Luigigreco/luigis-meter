@@ -84,6 +84,22 @@ luigis-meter ⏱ sess left: 85% (2h 13m left) · week left: 39% (reset Sun 14:59
 | `fable: N%`         | percent of the weekly Fable 5 cap remaining   |
 | `estimate`          | reminder that these are local estimates       |
 
+### Official session and week percentages
+
+Claude Code passes a `rate_limits` object in the
+[statusline JSON](https://code.claude.com/docs/en/statusline). Pipe that JSON to the meter:
+
+```bash
+INPUT=$(cat)
+printf '%s' "$INPUT" | bash ~/.claude/scripts/luigis-meter.sh
+```
+
+`sess left` and `week left` then show the official values and need no calibration. The line
+ends with `fable: N% (estimate)`: there is no Fable field, so that gauge stays local.
+A missing, invalid or expired window falls back to the local estimate, marked `· estimate`.
+The field is present for claude.ai subscribers after the first response of a session.
+An idle session shows the values from its last response.
+
 Colors follow "remaining" semantics: green >50%, yellow 20-50%, red <20%.
 
 ## Defaults (Max 20x)
@@ -156,8 +172,8 @@ luigis-meter scans `~/.claude/projects/**/*.jsonl` (Claude Code's local
 transcript files), sums the list-price cost of each call for the current 5h
 block and week, and divides by the quota limits.
 
-This is **not** a connection to Anthropic's servers. It's a local estimate
-based on data Claude Code already writes to disk. Quality depends on
+The meter makes **no** connection to Anthropic's servers. Without `rate_limits` on stdin
+it is a local estimate based on data Claude Code already writes to disk. Quality depends on
 calibration.
 
 ### What is counted

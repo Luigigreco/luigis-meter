@@ -21,7 +21,8 @@ if [ "$(echo "$COST > 0" | bc 2>/dev/null)" = "1" ]; then
 fi
 
 # luigis-meter — Claude Code Max quota estimate
-METER_LINE=$(bash ~/.claude/scripts/luigis-meter.sh 2>/dev/null)
+# Pipe the JSON through: it carries the official session and week percentages.
+METER_LINE=$(printf '%s' "$INPUT" | bash ~/.claude/scripts/luigis-meter.sh 2>/dev/null)
 
 echo -e "$LINE"
 [ -n "$METER_LINE" ] && echo -e "$METER_LINE"

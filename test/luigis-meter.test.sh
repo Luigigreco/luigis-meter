@@ -450,6 +450,51 @@ write_record_split "$FIX_G/split/session1.jsonl" "$(( NOW_EPOCH - 600 ))" "claud
 assert_week_left "$FIX_G/split" 268000 50 "5m and 1h cache writes priced at 1.25x and 2x input (weight 134000)"
 
 # ============================================================================
+# GROUP H — official percentages from the statusline JSON (rate_limits)
+# ============================================================================
+echo ""
+echo "--- Group H: rate_limits read from stdin ---"
+
+FIX_H="$FIXTURES_ROOT/testH"
+rm -rf "$FIX_H"
+mkdir -p "$FIX_H"
+write_record "$FIX_H/session1.jsonl" "$(( NOW_EPOCH - 600 ))" "claude-opus-4-8" 1000 500 0 0
+
+limits_json() {
+    # limits_json <5h used> <5h resets_at> <7d used> <7d resets_at>
+    printf '{"rate_limits":{"five_hour":{"used_percentage":%s,"resets_at":%s},"seven_day":{"used_percentage":%s,"resets_at":%s}}}' "$@"
+}
+meter_h() {
+    run_meter CLAUDE_PROJECTS_DIR="$FIX_H" CLAUDE_NOW_EPOCH="$NOW_EPOCH" | strip_ansi
+}
+R5=$(( NOW_EPOCH + 7500 ))   # 2h 5m from now
+R7=$(( NOW_EPOCH + 3 * 86400 ))
+R7_LABEL=$( (LC_ALL=C date -r "$R7" "+%a %H:%M" 2>/dev/null) || LC_ALL=C date -d "@$R7" "+%a %H:%M")
+
+OUT_H=$(limits_json 21 "$R5" 36.4 "$R7" | meter_h)
+assert_contains "$OUT_H" "sess left: 79% (2h 5m left)" "session comes from five_hour"
+assert_contains "$OUT_H" "week left: 64% (reset ${R7_LABEL})" "week and reset come from seven_day"
+assert_matches "$OUT_H" "fable: [0-9]+% \(estimate\)" "Fable alone is labelled as estimate"
+assert_not_matches "$OUT_H" "· estimate" "no global estimate label when both are official"
+
+OUT_H0=$(printf '' | meter_h)
+assert_contains "$OUT_H0" "· estimate" "empty stdin keeps the local estimate"
+OUT_HX=$(printf 'not json' | meter_h)
+assert_contains "$OUT_HX" "· estimate" "invalid stdin keeps the local estimate"
+OUT_HS=$(limits_json 90 "$(( NOW_EPOCH - 10 ))" 90 "$(( NOW_EPOCH - 10 ))" | meter_h)
+assert_contains "$OUT_HS" "· estimate" "expired windows are ignored"
+assert_not_matches "$OUT_HS" "left: 10%" "expired percentages are not shown"
+
+OUT_HP=$(printf '{"rate_limits":{"seven_day":{"used_percentage":50,"resets_at":%s}}}' "$R7" | meter_h)
+assert_contains "$OUT_HP" "week left: 50%" "a single window is used on its own"
+assert_contains "$OUT_HP" "· estimate" "the other one stays an estimate"
+
+# No cache wipe between the two runs: different values must not share a cache.
+limits_json 10 "$R5" 10 "$R7" | meter_h >/dev/null
+OUT_HC=$(limits_json 70 "$R5" 70 "$R7" | env CLAUDE_PROJECTS_DIR="$FIX_H" CLAUDE_NOW_EPOCH="$NOW_EPOCH" bash "$SCRIPT" | strip_ansi)
+assert_contains "$OUT_HC" "week left: 30%" "cache is keyed by the official values"
+
+# ============================================================================
 # Summary
 # ============================================================================
 echo ""

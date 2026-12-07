@@ -8,6 +8,10 @@ This guide shows how to tune `CLAUDE_MAX_5H_TOKENS` and
 `CLAUDE_MAX_WEEKLY_TOKENS` until the meter matches Claude Code's built-in
 `/usage` popup.
 
+**If you pipe the statusline JSON to the meter, session and week need no calibration**: they
+come from `rate_limits` (see the README). What follows applies to the Fable gauge and to the
+fallback estimate.
+
 ## How counting works
 
 **Recalibrate if you tuned your limits before 2026-12-04.** Two things changed. Earlier

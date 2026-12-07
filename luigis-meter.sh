@@ -9,6 +9,8 @@
 # /usage popup remains the ground truth. This tool produces a calibratable
 # local estimate so you can see "remaining" at a glance in your statusline.
 #
+# With the statusline JSON on stdin, session and week come from `rate_limits`.
+#
 # Output example:
 #   "lm ⏱ sess left: 85% (2h 13m left) · week left: 39% (reset Fri 18:07) · estimate"
 #
@@ -61,15 +63,38 @@ PROJECTS_DIR="${CLAUDE_PROJECTS_DIR:-$HOME/.claude/projects}"
 # (e.g. recalibrated ~/.zshrc vs long-running pre-change sessions) would
 # otherwise overwrite a shared cache every TTL and make the gauge flicker
 # between configs (observed 2026-08-02).
-CACHE_KEY=$(printf '%s-%s-%s' "$MAX_5H_TOKENS" "$MAX_WEEKLY_TOKENS" "$FABLE_WEEKLY_TOKENS" | cksum | awk '{print $1}')
+# Official percentages: Claude Code passes `rate_limits` in the statusline
+# JSON. Pipe that JSON to this script to use them. Missing, invalid or
+# expired values fall back to the local estimate. There is no Fable field.
+STDIN_JSON=""
+if [ ! -t 0 ]; then
+    STDIN_JSON=$(cat 2>/dev/null)
+fi
+NOW="${CLAUDE_NOW_EPOCH:-$(date +%s)}"
+read_window() {
+    # read_window <window> -> "<used% rounded> <resets_at>", or nothing
+    printf '%s' "$STDIN_JSON" | jq -r --arg w "$1" --argjson now "$NOW" '
+        .rate_limits[$w]?
+        | select((.used_percentage | type) == "number" and (.resets_at | type) == "number")
+        | select(.resets_at > $now)
+        | "\(.used_percentage | round) \(.resets_at | floor)"
+    ' 2>/dev/null | head -1
+}
+OFFICIAL_5H=""
+OFFICIAL_WEEK=""
+if [ -n "$STDIN_JSON" ]; then
+    OFFICIAL_5H=$(read_window five_hour)
+    OFFICIAL_WEEK=$(read_window seven_day)
+fi
+
+CACHE_KEY=$(printf '%s-%s-%s-%s-%s' "$MAX_5H_TOKENS" "$MAX_WEEKLY_TOKENS" "$FABLE_WEEKLY_TOKENS" "$OFFICIAL_5H" "$OFFICIAL_WEEK" | cksum | awk '{print $1}')
 CACHE_FILE="${TMPDIR:-/tmp}/luigis-meter.${CACHE_KEY}.cache"
 CACHE_TTL=30
 
 # --- Cache check ---
 if [ -f "$CACHE_FILE" ]; then
     CACHE_MTIME=$(stat -f %m "$CACHE_FILE" 2>/dev/null || stat -c %Y "$CACHE_FILE" 2>/dev/null || echo 0)
-    NOW=$(date +%s)
-    AGE=$(( NOW - CACHE_MTIME ))
+    AGE=$(( $(date +%s) - CACHE_MTIME ))
     if [ "$AGE" -lt "$CACHE_TTL" ]; then
         cat "$CACHE_FILE"
         exit 0
@@ -87,8 +112,7 @@ fi
 # --- Time windows (epoch seconds) ---
 # Injectable clock: lets tests pin "now" for deterministic output. All
 # time-of-day / weekday logic (weekly reset included) derives from $NOW,
-# never from independent live `date` calls.
-NOW="${CLAUDE_NOW_EPOCH:-$(date +%s)}"
+# never from independent live `date` calls. $NOW is set above.
 
 # --- Weekly reset config (computed early: it anchors the weekly window) ---
 # Cross-platform epoch formatting/parsing: BSD `date -r`/`-j -f` (macOS)
@@ -298,6 +322,23 @@ if [ -z "$RESET_WEEK_LABEL" ]; then
 fi
 RESET_WEEK_STR="${RESET_WEEK_LABEL} ${WEEKLY_RESET_HHMM}"
 
+# --- Official values override the local estimate ---
+pct_left() {
+    local left=$(( 100 - $1 ))
+    if [ "$left" -lt 0 ]; then left=0; fi
+    if [ "$left" -gt 100 ]; then left=100; fi
+    echo "$left"
+}
+if [ -n "$OFFICIAL_5H" ]; then
+    PCT_5H=$(pct_left "${OFFICIAL_5H% *}")
+    SECS_LEFT=$(( ${OFFICIAL_5H#* } - NOW ))
+    RESET_5H_STR="$(( SECS_LEFT / 3600 ))h $(( (SECS_LEFT % 3600) / 60 ))m left"
+fi
+if [ -n "$OFFICIAL_WEEK" ]; then
+    PCT_WEEK=$(pct_left "${OFFICIAL_WEEK% *}")
+    RESET_WEEK_STR=$(LC_ALL=C fmt_epoch "${OFFICIAL_WEEK#* }" "+%a %H:%M")
+fi
+
 # --- Colors (input is "remaining %") ---
 RESET="\033[0m"
 BOLD="\033[1m"
@@ -335,7 +376,14 @@ BRAND="${REPO_LINK_START}${BOLD}${UNDERLINE}${MAGENTA}luigis-meter${RESET}${LINK
 # Credit is clickable → opens the X profile (personal brand hook)
 CREDIT="· ${GREEN}follow for updates: x.com/luigigreco${RESET}"
 
-OUTPUT="${BRAND} ${CYAN}⏱${RESET} sess left: ${C5H}${PCT_5H}%${RESET} (${RESET_5H_STR}) · week left: ${CWK}${PCT_WEEK}%${RESET} (reset ${RESET_WEEK_STR}) · fable: ${CFAB}${PCT_FABLE}%${RESET} · estimate ${CREDIT}"
+# With both windows official, only the Fable gauge is still an estimate.
+if [ -n "$OFFICIAL_5H" ] && [ -n "$OFFICIAL_WEEK" ]; then
+    ESTIMATE_LABEL=" (estimate)"
+else
+    ESTIMATE_LABEL=" · estimate"
+fi
+
+OUTPUT="${BRAND} ${CYAN}⏱${RESET} sess left: ${C5H}${PCT_5H}%${RESET} (${RESET_5H_STR}) · week left: ${CWK}${PCT_WEEK}%${RESET} (reset ${RESET_WEEK_STR}) · fable: ${CFAB}${PCT_FABLE}%${RESET}${ESTIMATE_LABEL} ${CREDIT}"
 
 # Tagline: second row under the metrics, italic dim.
 # Passive marketing on every refresh without cluttering the data line.
